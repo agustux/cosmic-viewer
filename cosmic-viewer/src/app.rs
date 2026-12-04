@@ -55,14 +55,18 @@ use std::{
     collections::{HashMap, HashSet},
     fmt::Write as _,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        mpsc::{Receiver, TryRecvError},
+    },
     time::Duration,
 };
 use viewer_canvas::{CanvasImage, CanvasMessage, ToolKind, ViewportManager};
 use viewer_config::{AppTheme, ViewerConfig};
 use viewer_core::{
-    CachedImage, ClipboardImage, ImageCache, NavState, get_image_dir, image_mime_type,
-    is_supported_image, load_image, load_thumbnail, read_dpi, scan_dir,
+    AnimationFrame, CachedImage, ClipboardImage, ImageCache, NavState, get_image_dir,
+    image_mime_type, is_supported_image, load_animation, load_image, load_thumbnail, read_dpi,
+    scan_dir,
 };
 use viewer_toolbar::{ItemPriority, ToolbarItem, ToolbarMode, responsive_toolbar};
 use viewer_tools::{
@@ -76,6 +80,8 @@ use viewer_tools::{
     rotate::{RotateDirection, RotateOperation},
 };
 use viewer_widgets::dashed_shape::DashedBorder;
+
+const ANIMATION_POLL_DELAY: Duration = Duration::from_millis(20);
 
 /// A deferred action that leaves the current (dirty) image, held until the
 /// unsaved-edits prompt is resolved. `Replay` re-dispatches the original message
@@ -108,6 +114,7 @@ pub struct CosmicViewer {
     nav_handles: Vec<Option<Handle>>,
     scroll_id: Id,
     viewport: ViewportManager,
+    animation: Option<AnimationState>,
     context_page: Option<ContextMessage>,
     context_menu_position: Option<Point>,
     annotate_tool: AnnotateTool,
@@ -146,6 +153,13 @@ pub struct CosmicViewer {
     was_narrow: bool,
     toasts: Toasts<ViewerMessage>,
     about: About,
+}
+
+struct AnimationState {
+    path: PathBuf,
+    frames: Receiver<AnimationFrame>,
+    delay: Duration,
+    started: bool,
 }
 
 impl CosmicViewer {
@@ -382,6 +396,50 @@ impl CosmicViewer {
             }
         })
         .chain(window_title)
+    }
+
+    fn start_animation(&mut self, path: PathBuf) {
+        self.animation = Some(AnimationState {
+            frames: load_animation(path.clone()),
+            path,
+            delay: ANIMATION_POLL_DELAY,
+            started: false,
+        });
+    }
+
+    fn rewind_animation(&mut self) {
+        if let Some(state) = self.animation.take_if(|state| state.started) {
+            self.start_animation(state.path);
+            self.viewport.rebuild_display();
+        }
+    }
+
+    fn advance_animation(&mut self) {
+        if self.animation_delay().is_none() {
+            return;
+        }
+
+        if let Some(state) = self.animation.as_mut() {
+            match state.frames.try_recv() {
+                Ok(frame) => {
+                    state.delay = frame.delay;
+                    state.started = true;
+                    self.viewport.set_frame(frame.handle);
+                }
+                Err(TryRecvError::Empty) => state.delay = ANIMATION_POLL_DELAY,
+                Err(TryRecvError::Disconnected) => self.animation = None,
+            }
+        }
+    }
+
+    fn animation_delay(&self) -> Option<Duration> {
+        let state = self.animation.as_ref()?;
+        let playing = !self.has_unsaved_edits()
+            && self.viewport.active_tool().is_none()
+            && self.viewport.working_image().is_some()
+            && self.nav.current() == Some(&state.path);
+
+        playing.then_some(state.delay)
     }
 
     fn image_details_page(&self) -> Element<'_, ViewerMessage> {
@@ -1435,6 +1493,7 @@ impl Application for CosmicViewer {
             nav_handles: Vec::new(),
             scroll_id,
             viewport: ViewportManager::default(),
+            animation: None,
             context_page: None,
             context_menu_position: None,
             annotate_tool: AnnotateTool::default(),
@@ -2135,6 +2194,7 @@ impl Application for CosmicViewer {
                         self.cache.remove_thumbnail(path);
                         if self.nav.current() == Some(path) {
                             self.nav.deselect();
+                            self.animation = None;
                         }
                     }
                     WatcherEvent::Created(_) => {}
@@ -2238,6 +2298,7 @@ impl Application for CosmicViewer {
                         tasks.push(self.update(ViewerMessage::Nav(NavMessage::GridActivate(idx))));
                     } else {
                         self.viewport.set_image(None, None);
+                        self.animation = None;
                     }
 
                     // Trash the file
@@ -2665,6 +2726,7 @@ impl Application for CosmicViewer {
                 NavMessage::ScanComplete(dir, images, select) => {
                     self.viewport.cancel_tool();
                     self.viewport.set_image(None, None);
+                    self.animation = None;
 
                     self.nav.set_images(dir, images, select.as_deref());
 
@@ -2760,6 +2822,7 @@ impl Application for CosmicViewer {
                                 .update::<ViewerMessage>(ColorPickerUpdate::ToggleColorPicker);
                         }
 
+                        self.animation = None;
                         if let Some(cached) = self.cache.get_full(&path) {
                             self.viewport.revert_all();
                             self.viewport.set_image(
@@ -2770,6 +2833,7 @@ impl Application for CosmicViewer {
                                 }),
                                 Some(cached.image),
                             );
+                            self.start_animation(path.clone());
                         }
                         // Don't clear the viewport - keep the previous image
                         // visible until the new one loads
@@ -2866,11 +2930,13 @@ impl Application for CosmicViewer {
                                     }),
                                     Some(cached.image),
                                 );
+                                self.start_animation(path);
                             }
                         }
                         tasks.push(self.load_nearby_thumbnails(idx, 5));
                     }
                 }
+                ImageMessage::AnimationTick => self.advance_animation(),
                 ImageMessage::LoadError(path) => {
                     self.cache.clear_pending(&path);
                     self.cache.clear_pending_thumbnail(&path);
@@ -3224,6 +3290,7 @@ impl Application for CosmicViewer {
                 }
             },
             ViewerMessage::Edit(msg) => {
+                self.rewind_animation();
                 self.context_menu_position = None;
                 if !matches!(msg, EditMessage::ColorPicker(_)) && self.color_picker.get_is_active()
                 {
@@ -4110,6 +4177,11 @@ impl Application for CosmicViewer {
                 _ => None,
             }),
             watcher_sub,
+            self.animation_delay()
+                .map_or_else(Subscription::none, |delay| {
+                    iced::time::every(delay)
+                        .map(|_| ViewerMessage::Image(ImageMessage::AnimationTick))
+                }),
         ])
     }
 }

@@ -144,6 +144,12 @@ impl ViewportManager {
         self.working_image = Some(working);
     }
 
+    pub fn set_frame(&mut self, handle: Handle) {
+        if let Some(image) = self.image.as_mut() {
+            image.handle = handle;
+        }
+    }
+
     pub fn rebuild_display(&mut self) {
         if let Some(ref working) = self.working_image {
             let (width, height) = (working.width(), working.height());

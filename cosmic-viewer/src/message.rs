@@ -103,6 +103,7 @@ pub enum ImageMessage {
     // path, width, height (handle is in cache)
     ThumbnailReady(PathBuf, u32, u32),
     ImageReady(PathBuf),
+    AnimationTick,
     LoadError(PathBuf),
 }
 
