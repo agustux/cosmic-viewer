@@ -26,7 +26,13 @@ fn build_file_menu(has_image: bool) -> Vec<menu::Item<MenuAction, String>> {
         MenuAction::OpenFolder,
     ));
 
-    items.push(menu::Item::Button(
+    let make_button = if has_image {
+        |name: String, keybind, action: MenuAction| menu::Item::Button(name, keybind, action)
+    } else {
+        |name, keybind, action| menu::Item::ButtonDisabled(name, keybind, action)
+    };
+
+    items.push(make_button(
         fl!("menu-open-containing"),
         None,
         MenuAction::OpenContaining,
@@ -34,11 +40,6 @@ fn build_file_menu(has_image: bool) -> Vec<menu::Item<MenuAction, String>> {
 
     items.push(menu::Item::Divider);
 
-    let make_button = if has_image {
-        |name: String, keybind, action: MenuAction| menu::Item::Button(name, keybind, action)
-    } else {
-        |name, keybind, action| menu::Item::ButtonDisabled(name, keybind, action)
-    };
     items.push(make_button(fl!("menu-save"), None, MenuAction::Save));
     items.push(make_button(fl!("menu-save-as"), None, MenuAction::SaveAs));
 
@@ -125,7 +126,7 @@ fn build_view_menu(has_image: bool) -> Vec<menu::Item<MenuAction, String>> {
         menu::Item::Divider,
         make_button(fl!("menu-image-details"), None, MenuAction::ImageDetails),
         menu::Item::Divider,
-        menu::Item::Button(fl!("settings"), None, MenuAction::Settings),
+        menu::Item::Button(fl!("menu-settings"), None, MenuAction::Settings),
         menu::Item::Divider,
         menu::Item::Button(fl!("menu-about"), None, MenuAction::About),
     ]

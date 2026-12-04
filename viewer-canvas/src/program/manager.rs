@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::ViewerCanvas;
-use crate::{CanvasImage, CanvasMessage, state::ToolKind};
+use crate::{
+    CanvasImage, CanvasMessage,
+    state::{Interaction, ToolKind},
+};
 use cosmic::{
     Element, Theme,
     iced::advanced::{
@@ -57,7 +60,6 @@ pub struct ViewportManager {
     // Live preview for the active tool
     active_preview: Option<Box<dyn ToolOperation>>,
     last_bounds: Cell<Rectangle>,
-    crop_pan: Cell<Option<(Point, Vector)>>,
 }
 
 impl Default for ViewportManager {
@@ -82,7 +84,6 @@ impl ViewportManager {
             redo_stack: Vec::new(),
             active_preview: None,
             last_bounds: Cell::new(Rectangle::new(Point::new(0.0, 0.0), Size::ZERO)),
-            crop_pan: Cell::new(None),
             select_target: None,
             move_mode: false,
         }
@@ -100,7 +101,12 @@ impl ViewportManager {
         &mut self.operations
     }
 
-    pub fn set_image(&mut self, image: Option<CanvasImage>, base: Option<DynamicImage>) {
+    pub fn set_image(
+        &mut self,
+        image: Option<CanvasImage>,
+        base: Option<DynamicImage>,
+        fit_to_window: bool,
+    ) {
         let image = match (image, base.as_ref()) {
             (Some(mut img), Some(base)) => {
                 img.width = base.width();
@@ -109,9 +115,13 @@ impl ViewportManager {
             }
             (img, _) => img,
         };
+        self.zoom = if fit_to_window {
+            self.fit_zoom(image.as_ref())
+        } else {
+            1.0
+        };
         self.image = image;
         self.working_image = base;
-        self.zoom = 1.0;
         self.pan = Vector::ZERO;
         self.active_preview = None;
         self.active_tool = None;
@@ -190,6 +200,19 @@ impl ViewportManager {
             let zy = frame_size.height / (image.height as f32 * fit_scale);
             zx.max(zy).max(1.0)
         })
+    }
+
+    pub fn fit_zoom(&self, image: Option<&CanvasImage>) -> f32 {
+        let Rectangle { width, height, .. } = self.last_bounds().get();
+        if width > 0.0
+            && height > 0.0
+            && let Some(image) = image.or_else(|| self.image())
+        {
+            #[allow(clippy::cast_precision_loss)]
+            super::fit_zoom(width, height, image.width as f32, image.height as f32)
+        } else {
+            1.0
+        }
     }
 
     pub const fn set_zoom(&mut self, zoom: f32) {
@@ -567,6 +590,7 @@ impl Viewport<'_> {
         event: &Event,
         bounds: Rectangle,
         cursor: Cursor,
+        interaction: &mut Interaction,
         shell: &mut Shell<'_, CanvasMessage>,
     ) -> bool {
         let mgr = self.manager;
@@ -579,7 +603,6 @@ impl Viewport<'_> {
             )
         ) && mgr.tool_dragging
         {
-            mgr.crop_pan.set(None);
             shell.publish(CanvasMessage::ToolEnd);
             shell.capture_event();
             return true;
@@ -600,27 +623,6 @@ impl Viewport<'_> {
         let Event::Mouse(mouse_event) = event else {
             return false;
         };
-
-        // Release crop pan even if cursor left the canvas
-        if mgr.crop_pan.get().is_some()
-            && matches!(
-                event,
-                Event::Mouse(MouseEvent::ButtonReleased(Button::Left))
-            )
-        {
-            mgr.crop_pan.set(None);
-            shell.capture_event();
-            return true;
-        }
-
-        if let Some((start, origin)) = mgr.crop_pan.get()
-            && let MouseEvent::CursorMoved { .. } = mouse_event
-        {
-            let delta = Vector::new(position.x - start.x, position.y - start.y);
-            shell.publish(CanvasMessage::Pan(origin + delta));
-            shell.capture_event();
-            return true;
-        }
 
         match mouse_event {
             MouseEvent::CursorEntered => {}
@@ -652,7 +654,10 @@ impl Viewport<'_> {
                         && crop.hit_test(pt) == DragHandle::None
                         && crop.region().contains(pt)
                     {
-                        mgr.crop_pan.set(Some((position, mgr.pan)));
+                        *interaction = Interaction::Panning {
+                            start: position,
+                            start_pan: mgr.pan,
+                        };
                         shell.capture_event();
                         return true;
                     }
@@ -871,7 +876,8 @@ impl Widget<CanvasMessage, Theme, Renderer> for Viewport<'_> {
         let is_crop = self.manager.active_tool == Some(ToolKind::Crop);
 
         if is_crop {
-            if self.handle_crop_event(event, bounds, cursor, shell) {
+            let interaction = tree.children[0].state.downcast_mut::<Interaction>();
+            if self.handle_crop_event(event, bounds, cursor, interaction, shell) {
                 return;
             }
         } else if self.manager.active_tool.is_some()
@@ -909,7 +915,10 @@ impl Widget<CanvasMessage, Theme, Renderer> for Viewport<'_> {
 
         if self.manager.active_tool.is_some() {
             // An in-progress pan behind the crop frame is the closed-hand cursor.
-            if self.manager.crop_pan.get().is_some() {
+            if matches!(
+                tree.children[0].state.downcast_ref::<Interaction>(),
+                Interaction::Panning { .. }
+            ) {
                 return mouse::Interaction::Grabbing;
             } else if self.manager.move_mode {
                 return mouse::Interaction::default();
