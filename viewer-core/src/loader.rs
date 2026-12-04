@@ -18,7 +18,7 @@ use zune_image::image::Image as ZuneImage;
 
 // Cap texture uploads at 2048px on the long edge; the full-resolution image
 // is kept separately so edits and saves operate on the real pixels, not the texture.
-const MAX_TEX: u32 = 2048;
+pub(crate) const MAX_TEX: u32 = 2048;
 
 #[derive(Debug, Error)]
 pub enum LoadError {
@@ -638,7 +638,7 @@ fn decode_and_resize_image(path: &Path, max_size: u32) -> Result<(u32, u32, Vec<
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss
 )]
-fn fast_resize_rgba(
+pub(crate) fn fast_resize_rgba(
     pixels: &[u8],
     src_width: u32,
     src_height: u32,
