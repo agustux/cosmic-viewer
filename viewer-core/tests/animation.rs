@@ -2,7 +2,7 @@
 
 use image::{Delay, Frame, Rgba, RgbaImage, codecs::gif::GifEncoder};
 use std::{fs::File, path::PathBuf, time::Duration};
-use viewer_core::load_animation;
+use viewer_core::{is_animated, load_animation};
 
 fn test_images_dir() -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../test_images"))
@@ -21,6 +21,7 @@ fn load_animated_gif_loops() {
     }
     drop(encoder);
 
+    assert!(is_animated(&tmp));
     let frames: Vec<_> = load_animation(tmp.clone()).iter().take(7).collect();
     let _ = std::fs::remove_file(&tmp);
     assert_eq!(frames.len(), 7);
@@ -31,6 +32,7 @@ fn load_animated_gif_loops() {
 fn load_static_images_has_no_frames() {
     for name in ["test_format.gif", "test_format.webp", "test_format.png"] {
         let path = test_images_dir().join(name);
+        assert!(!is_animated(&path), "{name}");
         assert!(load_animation(path).recv().is_err(), "{name}");
     }
 }

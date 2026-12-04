@@ -65,7 +65,7 @@ use viewer_canvas::{CanvasImage, CanvasMessage, ToolKind, ViewportManager};
 use viewer_config::{AppTheme, ViewerConfig};
 use viewer_core::{
     AnimationFrame, CachedImage, ClipboardImage, ImageCache, NavState, get_image_dir,
-    image_mime_type, is_supported_image, load_animation, load_image, load_thumbnail, read_dpi,
+    image_mime_type, is_animated, is_supported_image, load_animation, load_image, load_thumbnail, read_dpi,
     scan_dir,
 };
 use viewer_toolbar::{ItemPriority, ToolbarItem, ToolbarMode, responsive_toolbar};
@@ -430,6 +430,12 @@ impl CosmicViewer {
                 Err(TryRecvError::Disconnected) => self.animation = None,
             }
         }
+    }
+
+    /// Saving over an animated file would keep only the first frame,
+    /// so Save asks for a new file name instead.
+    fn current_is_animated(&self) -> bool {
+        self.nav.current().is_some_and(|path| is_animated(path))
     }
 
     fn animation_delay(&self) -> Option<Duration> {
@@ -2084,6 +2090,9 @@ impl Application for CosmicViewer {
                 }
             }
             ViewerMessage::Save => {
+                if self.current_is_animated() {
+                    return self.update(ViewerMessage::SaveAs);
+                }
                 if let (Some(image), Some(path)) = (self.flatten_image(), self.nav.current()) {
                     if let Err(e) = image.save(path) {
                         tracing::error!("Failed to save image: {e}");
@@ -2156,6 +2165,9 @@ impl Application for CosmicViewer {
                 }
             }
             ViewerMessage::Unsaved(choice) => match choice {
+                UnsavedChoice::Save if self.current_is_animated() => {
+                    return self.update(ViewerMessage::SaveAs);
+                }
                 UnsavedChoice::Save => {
                     let save = self.update(ViewerMessage::Save);
                     return Task::batch([save, self.resolve_pending()]);

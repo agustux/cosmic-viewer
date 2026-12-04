@@ -34,6 +34,12 @@ pub fn load_animation(path: PathBuf) -> Receiver<AnimationFrame> {
     rx
 }
 
+/// True when the file is a GIF or WebP with more than one frame.
+#[must_use]
+pub fn is_animated(path: &Path) -> bool {
+    decode_frames(path).is_some_and(|mut frames| matches!(frames.nth(1), Some(Ok(_))))
+}
+
 fn load_animation_sync(path: &Path, tx: &SyncSender<AnimationFrame>) -> Option<()> {
     loop {
         let mut frames = decode_frames(path)?.map_while(Result::ok);
